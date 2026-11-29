@@ -30,8 +30,8 @@ class ManageForm : Form
     readonly Label status;
     readonly Button addBtn;
     readonly float S;
-    readonly ToolTip tip = new ToolTip();
-    readonly Font fHelp, fSmall, fHeading;
+    readonly ToolTip tip = new ToolTip { AutoPopDelay = 20000, InitialDelay = 300 };
+    readonly Font fSmall, fHeading;
     bool busy;
     // Account names typed but not yet saved (they save when you leave the box or press Enter).
     readonly List<Func<AccountInfo>> pendingNames = new List<Func<AccountInfo>>();
@@ -73,7 +73,6 @@ class ManageForm : Form
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         BackColor = Ui.Bg; ForeColor = Ui.Text;
         Font = new Font("Segoe UI", 9.5f);
-        fHelp = new Font("Segoe UI", 8.5f);
         fSmall = new Font("Segoe UI", 8f);
         fHeading = new Font("Segoe UI Semibold", 10.5f);
         FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
@@ -144,11 +143,24 @@ class ManageForm : Form
 
     void Heading(string text)
     {
-        if (sy > 0) sy += P(10);
+        if (sy > 0) sy += P(8);
         var h = new Label { Text = text, Font = fHeading, ForeColor = Ui.Text, AutoSize = true, Location = new Point(P(6), sy) };
-        var rule = new System.Windows.Forms.Panel { BackColor = Ui.Line, Location = new Point(P(6), sy + P(26)), Size = new Size(P(572), 1) };
+        var rule = new System.Windows.Forms.Panel { BackColor = Ui.Line, Location = new Point(P(6), sy + P(24)), Size = new Size(P(572), 1) };
         settingsBox.Controls.AddRange(new Control[] { h, rule });
-        sy += P(38);
+        sy += P(32);
+    }
+
+    // Tooltips don't wrap by themselves: break long text into lines of about this many characters.
+    static string Wrap(string text, int width)
+    {
+        var sb = new System.Text.StringBuilder(); int col = 0;
+        foreach (var word in text.Split(' '))
+        {
+            if (col > 0 && col + 1 + word.Length > width) { sb.AppendLine(); col = 0; }
+            else if (col > 0) { sb.Append(' '); col++; }
+            sb.Append(word); col += word.Length;
+        }
+        return sb.ToString();
     }
 
     Label Setting(string label, string help, params Control[] choices)
@@ -156,14 +168,15 @@ class ManageForm : Form
         var l = new Label { Text = label, ForeColor = Ui.Text, AutoSize = true, Location = new Point(P(6), sy + P(5)) };
         settingsBox.Controls.Add(l);
         foreach (var c in choices) { c.Top = sy; settingsBox.Controls.Add(c); }
-        sy += P(32);
+        // One compact row per setting; the explanation shows when you hover the setting's name or its choice.
         if (help != null)
         {
-            var hl = new Label { Text = help, Font = fHelp, ForeColor = Ui.Dim, AutoSize = true, MaximumSize = new Size(P(572), 0), Location = new Point(P(6), sy) };
-            settingsBox.Controls.Add(hl);
-            sy += hl.PreferredHeight;
+            help = Wrap(help, 72);
+            tip.SetToolTip(l, help);
+            foreach (var c in choices) tip.SetToolTip(c, help);
+            l.Cursor = Cursors.Help;
         }
-        sy += P(14);
+        sy += P(36);
         return l;
     }
 
@@ -183,7 +196,7 @@ class ManageForm : Form
         {
             var st = Accounts.Load(); st.panelElsewhere = idx == 1 ? "open" : "hover"; st.panelElsewhereShrunk = false; Accounts.Save(st);
         });
-        Setting("While anything else is in front", null, outside);
+        Setting("While anything else is in front", "The same choice for when any other app is in front.", outside);
         var launch = MakeChoice(new[] { "Keep the bar showing", "Hide the bar" }, s0.hideOverGames ? 1 : 0, P(ColW), idx =>
         {
             var st = Accounts.Load(); st.hideOverGames = idx == 1; Accounts.Save(st);
