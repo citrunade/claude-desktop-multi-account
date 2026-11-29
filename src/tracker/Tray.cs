@@ -141,7 +141,7 @@ static class ClaudeTray
             var menu = new ContextMenuStrip();
             menu.Items.Add("Show panel", null, (s, e) => ShowPanel());
             menu.Items.Add("Refresh now", null, (s, e) => Fetch());
-            menu.Items.Add("Manage accounts…", null, (s, e) => OpenManager());
+            menu.Items.Add("Settings…", null, (s, e) => OpenManager());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Quit", null, (s, e) => Quit());
             tray.ContextMenuStrip = menu;
@@ -880,7 +880,7 @@ class Panel : Form
         int w = header.Width, h = header.Height;
         using (var b = new SolidBrush(Ui.Accent)) g.FillEllipse(b, P(14), h / 2 - P(4), P(8), P(8));
         using (var f = new Font("Segoe UI Semibold", 10.5f))
-            TextRenderer.DrawText(g, "Claude Code", f, new Point(P(28), h / 2 - P(10)), Ui.Text);
+            TextRenderer.DrawText(g, "Claude Tracker", f, new Point(P(28), h / 2 - P(10)), Ui.Text);
         btnClose = new Rectangle(w - P(36), h / 2 - P(13), P(26), P(26));
         // In hover mode there is nothing to shrink by hand: the – button only shows in "stays open" mode.
         btnCollapse = hoverMode ? Rectangle.Empty : new Rectangle(w - P(64), h / 2 - P(13), P(26), P(26));

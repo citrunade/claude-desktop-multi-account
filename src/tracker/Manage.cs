@@ -61,7 +61,7 @@ class ManageForm : Form
     public ManageForm()
     {
         using (var g = CreateGraphics()) S = g.DpiX / 96f;
-        Text = "Claude accounts";
+        Text = "Claude Tracker settings";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         BackColor = Ui.Bg; ForeColor = Ui.Text;
         Font = new Font("Segoe UI", 9.5f);
