@@ -138,12 +138,17 @@ static class ClaudeTray
             tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) TogglePanel(); };
             tray.BalloonTipClicked += (s, e) => { var a = pendingHandoff; pendingHandoff = null; if (a != null) a(); };
 
-            var menu = new ContextMenuStrip();
-            menu.Items.Add("Show panel", null, (s, e) => ShowPanel());
-            menu.Items.Add("Refresh now", null, (s, e) => Fetch());
-            menu.Items.Add("Settings…", null, (s, e) => OpenManager());
+            // The tray menu in the same dark style as the rest; About says which build this is and where it lives.
+            var menu = DarkMenuColors.NewMenu(new Font("Segoe UI", 9f));
+            Func<string, EventHandler, ToolStripMenuItem> item = (t, h) => { var i = new ToolStripMenuItem(t, null, h) { ForeColor = Ui.Text }; menu.Items.Add(i); return i; };
+            item("Show panel", (s, e) => ShowPanel()).Font = new Font("Segoe UI Semibold", 9f);
+            item("Refresh now", (s, e) => Fetch());
+            item("Settings…", (s, e) => OpenManager());
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Quit", null, (s, e) => Quit());
+            string built = "";
+            try { built = File.GetLastWriteTime(Application.ExecutablePath).ToString("d MMM yyyy"); } catch { }
+            item("About Claude Tracker" + (built != "" ? " (built " + built + ")" : ""), (s, e) => Open("https://github.com/citrunade/claude-desktop-multi-account"));
+            item("Quit", (s, e) => Quit());
             tray.ContextMenuStrip = menu;
 
             panel = new Panel();
@@ -726,7 +731,7 @@ static class ClaudeTray
 static class Ui
 {
     public static readonly Color Bg = Color.FromArgb(22, 22, 21), Card = Color.FromArgb(31, 31, 29), Line = Color.FromArgb(48, 47, 44),
-        Text = Color.FromArgb(236, 235, 230), Dim = Color.FromArgb(154, 151, 142), Faint = Color.FromArgb(110, 108, 100),
+        Text = Color.FromArgb(236, 235, 230), Dim = Color.FromArgb(154, 151, 142), Faint = Color.FromArgb(136, 133, 124),
         Accent = Color.FromArgb(217, 119, 87), Ok = Color.FromArgb(127, 176, 105), Warn = Color.FromArgb(224, 178, 74),
         Bad = Color.FromArgb(224, 100, 90), Blue = Color.FromArgb(111, 168, 220), Hover = Color.FromArgb(40, 40, 37);
 
@@ -750,10 +755,12 @@ static class Ui
     }
 
     public static double Now() { return (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds; }
-    public static string Ago(double ts)
+    public static string Ago(double ts) { return Span(Now() - ts); }
+    // One short way of writing a stretch of time, used for both "since the last message" and "working for".
+    public static string Span(double sec)
     {
-        double s = Math.Max(0, Now() - ts);
-        if (s < 60) return "now";
+        double s = Math.Max(0, sec);
+        if (s < 60) return "<1 min";
         if (s < 3600) return (int)(s / 60) + " min";
         if (s < 86400) return (int)(s / 3600) + " h";
         return (int)(s / 86400) + " d";
@@ -866,6 +873,12 @@ class Panel : Form
 
     protected override bool ShowWithoutActivation { get { return false; } }
 
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (Board.HandleKey(keyData)) return true;
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
@@ -923,6 +936,17 @@ class Panel : Form
             b.Save(path);
         }
     }
+    public string BarTip()
+    {
+        var cur = ClaudeTray.Current();
+        if (cur == null) return "Claude Tracker";
+        double five = ClaudeTray.Pct(cur, "five_hour");
+        string t = (string)cur["name"] + ": " + (double.IsNaN(five) ? "5-hour limit not read yet" : Math.Round(five) + "% of the 5-hour limit used");
+        int unseen = ClaudeTray.Arr(ClaudeTray.State, "unseen").Length, working = ClaudeTray.Arr(ClaudeTray.State, "working").Length;
+        if (unseen > 0) t += Environment.NewLine + unseen + " unread " + (unseen == 1 ? "answer" : "answers");
+        if (working > 0) t += Environment.NewLine + working + (working == 1 ? " chat" : " chats") + " working";
+        return t;
+    }
     // Draws the bar on the taskbar (its own window, see BarWindow).
     public void PaintBar(Graphics g, int w, int h)
     {
@@ -947,8 +971,8 @@ class Panel : Form
             TextRenderer.DrawText(g, double.IsNaN(five) ? "?" : Math.Round(five) + "%", f, new Rectangle(x, h / 2 - P(10), P(34), P(20)), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         x += P(42);
         var parts = new List<KeyValuePair<string, Color>>();
-        if (unseen > 0) parts.Add(new KeyValuePair<string, Color>(unseen + " new", Ui.Warn));
-        if (working > 0) parts.Add(new KeyValuePair<string, Color>(working + " busy", Ui.Blue));
+        if (unseen > 0) parts.Add(new KeyValuePair<string, Color>(unseen + " unread", Ui.Warn));
+        if (working > 0) parts.Add(new KeyValuePair<string, Color>(working + " working", Ui.Blue));
         if (parts.Count == 0) parts.Add(new KeyValuePair<string, Color>("all quiet", Ui.Dim));
         using (var f = new Font("Segoe UI", 9f))
             foreach (var kv in parts)
@@ -975,17 +999,17 @@ class Panel : Form
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
         int w = footer.Width, h = footer.Height;
         using (var pen = new Pen(Color.FromArgb(36, 36, 34))) g.DrawLine(pen, P(10), 0, w - P(10), 0);
-        int gw = P(74), cy = h / 2;
+        int gw = P(118), cy = h / 2;
         btnModeClaude = new Rectangle(P(10), 0, gw, h);
         btnModeElse = new Rectangle(P(10) + gw + P(6), 0, gw, h);
         DrawModeSwitch(g, btnModeClaude, true, set.panelInClaude == "open", ctxClaude, hoverBtn == "mc");
         DrawModeSwitch(g, btnModeElse, false, set.panelElsewhere == "open", !ctxClaude, hoverBtn == "me");
     }
 
-    static readonly Font fModeTiny = new Font("Segoe UI", 7f);
+    static readonly Font fModeTiny = new Font("Segoe UI", 7.5f);
     void DrawModeSwitch(Graphics g, Rectangle r, bool claude, bool on, bool current, bool hot)
     {
-        Color ink = hot ? Ui.Dim : current ? Color.FromArgb(128, 125, 118) : Color.FromArgb(88, 86, 80);
+        Color ink = hot ? Ui.Text : current ? Ui.Dim : Ui.Faint;
         int cy = r.Y + r.Height / 2, x = r.X;
         using (var pen = new Pen(ink, 1f * S))
         {
@@ -1024,7 +1048,7 @@ class Panel : Form
         int kd = P(6), kx = on ? track.Right - kd - P(1) : track.X + P(1) + 1;
         using (var b = new SolidBrush(on ? (hot ? Ui.Text : Color.FromArgb(190, 188, 180)) : ink)) g.FillRectangle(b, kx, cy - kd / 2 + 1, kd, kd - 1);
         g.SmoothingMode = sm;
-        TextRenderer.DrawText(g, on ? "open" : "hover", fModeTiny, new Point(x + P(43), cy - P(6)), ink, TextFormatFlags.NoPadding);
+        TextRenderer.DrawText(g, on ? "stays open" : "opens on hover", fModeTiny, new Point(x + P(43), cy - P(6)), ink, TextFormatFlags.NoPadding);
     }
 
     // Flips one context between "hover" and "stays open" (open, not shrunk), and saves it.
@@ -1744,6 +1768,7 @@ class Board : DoubleBufferedControl
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (mouse != e.Location && kb >= 0) kb = -1;   // the mouse takes over from the keyboard
         mouse = e.Location;
         bool overHit = false;
         foreach (var h in hits) if (h.Key.Contains(mouse)) { overHit = true; break; }
@@ -1754,6 +1779,30 @@ class Board : DoubleBufferedControl
         Invalidate();
     }
     protected override void OnMouseLeave(EventArgs e) { mouse = new Point(-1, -1); Invalidate(); }
+
+    // Keyboard: Up and Down pick a chat (a ring shows which), Enter opens it, Home and End jump to the ends.
+    readonly List<KeyValuePair<Rectangle, Action>> kbRows = new List<KeyValuePair<Rectangle, Action>>();
+    int kb = -1;
+    public bool HandleKey(Keys k)
+    {
+        if (kbRows.Count == 0) return false;
+        if (k == Keys.Enter) { if (kb < 0 || kb >= kbRows.Count) return false; kbRows[kb].Value(); return true; }
+        if (k == Keys.Down) kb = Math.Min(kbRows.Count - 1, kb + 1);
+        else if (k == Keys.Up) kb = Math.Max(0, kb - 1);
+        else if (k == Keys.Home) kb = 0;
+        else if (k == Keys.End) kb = kbRows.Count - 1;
+        else return false;
+        var host = Parent as ScrollHost;
+        var r = kbRows[kb].Key;
+        if (host != null)
+        {
+            if (r.Top + Top < 0) host.ScrollBy(-(r.Top + Top) + P(8));
+            else if (r.Bottom + Top > host.ClientSize.Height) host.ScrollBy(host.ClientSize.Height - (r.Bottom + Top) - P(8));
+        }
+        Invalidate();
+        return true;
+    }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         Parent.Focus();
@@ -1763,8 +1812,8 @@ class Board : DoubleBufferedControl
     }
 
     static readonly string[][] Groups = {
-        new[] { "pinned", "PINNED" }, new[] { "working", "WORKING" }, new[] { "unseen", "NEW, NOT SEEN" },
-        new[] { "waiting", "SEEN, WAITING FOR YOU" } };
+        new[] { "pinned", "PINNED" }, new[] { "working", "WORKING" }, new[] { "unseen", "UNREAD" },
+        new[] { "waiting", "WAITING FOR YOU" } };
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -1773,6 +1822,7 @@ class Board : DoubleBufferedControl
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
         hits.Clear();
         tips.Clear();
+        kbRows.Clear();
         var st = ClaudeTray.State;
         int y = P(10), x0 = P(10), w = Width - P(20);
         if (st == null)
@@ -1793,6 +1843,9 @@ class Board : DoubleBufferedControl
             DrawAccount(g, a, x0 + P(12), top + P(10), w - P(24));
             y = top + h + P(10);
         }
+        if (kb >= kbRows.Count) kb = kbRows.Count - 1;
+        if (kb >= 0)
+            using (var p = Ui.Rounded(kbRows[kb].Key, P(7))) using (var pen = new Pen(Ui.Text, 1.5f * owner.S)) g.DrawPath(pen, p);
         int want = y + P(4);
         if (Height != want) Height = want;
     }
@@ -1952,7 +2005,9 @@ class Board : DoubleBufferedControl
         {
             if (r.Contains(mouse)) using (var p = Ui.Rounded(r, P(7))) using (var b = new SolidBrush(Ui.Hover)) g.FillPath(b, p);
             string osid = it.ContainsKey("sessionId") ? it["sessionId"] as string : null;
-            hits.Add(new KeyValuePair<Rectangle, Action>(r, () => { if (osid != null) ClaudeTray.OpenConversation(osid); else ClaudeTray.Open(link); }));
+            Action openIt = () => { if (osid != null) ClaudeTray.OpenConversation(osid); else ClaudeTray.Open(link); };
+            hits.Add(new KeyValuePair<Rectangle, Action>(r, openIt));
+            kbRows.Add(new KeyValuePair<Rectangle, Action>(r, openIt));
         }
         string realKey = key == "pinned" ? (it["state"] as string ?? "idle") : key;
         // Answered, with a job of its own still running in the background: a steady blue dot.
@@ -1980,7 +2035,14 @@ class Board : DoubleBufferedControl
         else if (realKey == "waiting") using (var pen = new Pen(yours, 1.5f * owner.S * zoom)) g.DrawEllipse(pen, dotR);
         else using (var b = new SolidBrush(Ui.Bad)) g.FillEllipse(b, dotR);
 
-        int tx = x + P(24), tw = w - P(24) - P(56);
+        // What the dot means, on hover over it (and whether the chat is the one open in its window).
+        string dotTip = realKey == "idle" ? "Idle" : realKey == "working" ? (background ? "Answered; a job it started is still running" : "Working")
+            : realKey == "unseen" ? "Unread answer" : realKey == "waiting" ? "Waiting for you" : "Stopped";
+        if (yours == Ui.Ok && (realKey == "unseen" || realKey == "waiting")) dotTip += " · hand-off note ready";
+        if (rsid != null && Data.OnScreen.Contains(rsid)) dotTip += Data.OnScreenFront.Contains(rsid) ? " · open in the window in front" : " · open in its account's window";
+        tips.Add(new KeyValuePair<Rectangle, string>(new Rectangle(x, y, P(24), h - P(2)), dotTip));
+
+        int tx = x + P(24), tw = w - P(24) - P(64);
         bool showBtns = rowHover && sid != null;
         // With the three buttons showing, the title and the line under it stop short of them.
         if (showBtns) tw = w - P(24) - P(92);
@@ -1999,11 +2061,14 @@ class Board : DoubleBufferedControl
         }
         else
         {
-            string when;
-            if (realKey == "working") when = Ui.Dur(Ui.Now() - ClaudeTray.Num(it["since"]));
-            else when = Ui.Ago(ClaudeTray.Num(it["lastActivity"]));
+            // Working: how long it has been at it. Otherwise: how long since its last message.
+            string when, whenTip;
+            if (realKey == "working") { when = Ui.Span(Ui.Now() - ClaudeTray.Num(it["since"])); whenTip = "Working for " + when; }
+            else { when = Ui.Ago(ClaudeTray.Num(it["lastActivity"])) + " ago"; whenTip = "Last message " + when; }
             var ws = TextRenderer.MeasureText(g, when, fTiny, Size.Empty, TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(g, when, fTiny, new Point(x + w - P(8) - ws.Width, y + P(11)), Ui.Dim, TextFormatFlags.NoPadding);
+            var wr = new Rectangle(x + w - P(8) - ws.Width, y + P(11), ws.Width, ws.Height);
+            TextRenderer.DrawText(g, when, fTiny, wr.Location, realKey == "working" ? Ui.Blue : Ui.Dim, TextFormatFlags.NoPadding);
+            tips.Add(new KeyValuePair<Rectangle, string>(wr, whenTip));
             if (key == "pinned") TextRenderer.DrawText(g, "\uE718", fIconSmall, new Point(x + w - P(8) - ws.Width - P(15), y + P(11)), Ui.Accent, TextFormatFlags.NoPadding);
         }
 
@@ -2025,7 +2090,7 @@ class Board : DoubleBufferedControl
             double c = ClaudeTray.Num(it["ctx"]);
             ctxText = (c >= 1000000 ? (c / 1000000).ToString("0.0") + "M" : Math.Round(c / 1000) + "k") + " context";
         }
-        if (!(it["running"] is bool && (bool)it["running"]) ) meta.Add("closed");
+        if (!(it["running"] is bool && (bool)it["running"]) ) meta.Add("not running");
         // Context size first and a little brighter than the rest of the line.
         int mx = tx;
         if (ctxText != null)

@@ -29,6 +29,10 @@ class BarWindow : Form
             pressAt = Cursor.Position; pressLeft = Left; pressed = true; moved = false;
             Capture = true;
         };
+        // What the numbers are: the percentage is the 5-hour limit of the account in use.
+        var tip = new ToolTip();
+        string tipText = null;
+        MouseEnter += (s, e) => { var t = owner.BarTip(); if (t != tipText) { tipText = t; tip.SetToolTip(this, t); } };
         MouseMove += (s, e) =>
         {
             if (!pressed) return;
