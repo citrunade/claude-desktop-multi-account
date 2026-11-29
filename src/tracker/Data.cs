@@ -962,7 +962,17 @@ static class Data
             foreach (var c in Cats) acct[c] = buckets["unknown"][c].OrderByDescending(x => (double)x["lastActivity"]).Cast<object>().ToArray();
             accounts.Add(acct);
         }
-        accounts = accounts.OrderBy(a => Accounts.Rank(settings, (int)a["n"])).ToList();   // your chosen order; "Other" (100) last
+        // Your chosen order, except accounts whose weekly limit is used up sink below the rest until it resets
+        // (a reset reading already counts as 0%); "Other" (100) stays last.
+        Func<Dictionary<string, object>, bool> weekOut = a =>
+        {
+            object[] ws = a["windows"] as object[];
+            if (ws == null) return false;
+            foreach (Dictionary<string, object> w in ws)
+                if ((string)w["kind"] == "seven_day" && w["percent"] != null && Convert.ToDouble(w["percent"]) >= 100) return true;
+            return false;
+        };
+        accounts = accounts.OrderBy(a => (int)a["n"] >= 100 ? 2 : weekOut(a) ? 1 : 0).ThenBy(a => Accounts.Rank(settings, (int)a["n"])).ToList();
         var newest = accounts.Where(a => (string)a["source"] == "live").OrderByDescending(a => Dbl(a["asOf"]) ?? 0).FirstOrDefault();
         if (newest != null) newest["current"] = true;
 
