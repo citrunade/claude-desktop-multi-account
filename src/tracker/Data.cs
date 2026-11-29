@@ -595,7 +595,7 @@ static class Data
         return root;
     }
 
-    class Analysis { public double? LastTs, ResetAt, Ctx; public string LastKind, LimitKind, Title, Org, Model; public bool KeepClock; public List<Job> Jobs; }
+    class Analysis { public double? LastTs, ResetAt, Ctx, LastTypedTs, LastMsgTs; public string LastKind, LimitKind, Title, Org, Model; public bool KeepClock; public List<Job> Jobs; }
 
     // ---------- background jobs ----------
     // A conversation can answer and end its turn while something it started keeps going (a command
@@ -696,6 +696,9 @@ static class Data
         {
             var line = lines[i];
             if (!line.StartsWith("{")) continue;
+            // Everything else found: only messages you typed are still of interest.
+            bool restFound = a.LastKind != null && a.LastTs != null && a.Title != null && a.Ctx != null;
+            if (restFound && !line.Contains("\"type\":\"user\"")) continue;
             Dictionary<string, object> e;
             try { e = Json.DeserializeObject(line) as Dictionary<string, object>; } catch { continue; }
             if (e == null) continue;
@@ -713,6 +716,7 @@ static class Data
             if (a.LastKind == null && (type == "assistant" || type == "user") && !Truthy(Get(e, "isSidechain")))
             {
                 if (Truthy(Get(e, "isMeta"))) continue;
+                a.LastMsgTs = ts;
                 if (type == "assistant")
                 {
                     if (Truthy(Get(e, "isApiErrorMessage")))
@@ -738,7 +742,16 @@ static class Data
                     a.LastKind = interrupted ? "interrupted" : toolResult ? "tool" : "user";
                 }
             }
-            if (a.LastKind != null && a.LastTs != null && a.Title != null && a.Ctx != null) break;
+            // The last message you typed yourself (not a tool result, a stop, or the limits plugin's note request).
+            if (a.LastTypedTs == null && type == "user" && ts != null && !Truthy(Get(e, "isSidechain")) && !Truthy(Get(e, "isMeta")))
+            {
+                var uc = Get(msg, "content") as object[];
+                string ut = Get(msg, "content") as string ?? (uc == null ? null : string.Concat(uc.OfType<Dictionary<string, object>>().Select(c => Str(c, "text"))));
+                bool tool = uc != null && uc.Any(c => c is Dictionary<string, object> && Str((Dictionary<string, object>)c, "type") == "tool_result");
+                if (!tool && ut != null && ut.Trim().Length > 0 && !ut.StartsWith("[Request interrupted by user") && !ut.StartsWith("The limits-beacon plugin sent a message"))
+                    a.LastTypedTs = ts;
+            }
+            if (a.LastKind != null && a.LastTs != null && a.Title != null && a.Ctx != null && a.LastTypedTs != null) break;
         }
         if (a.LastKind == "limit") a.Org = OrgFromFile(path, f);
         a.Jobs = FindJobs(lines);
@@ -875,7 +888,8 @@ static class Data
                 { "note", note },
                 { "limited", r.A.LastKind == "limit" },
                 // The chat wrote its own hand-off note (near its limit, or for the hand-off button): green dot.
-                { "noteReady", NoteFor(r.Sid, r.F.Mtime) != null },
+                // Not once you've carried on in the chat after it wrote the note: that note is behind the chat now.
+                { "noteReady", NoteReady(r.Sid, r.F.Mtime, r.A.LastTypedTs, r.A.LastMsgTs) },
             };
             if (host != null && Str(rec, "_root") != null)
                 index[r.Sid] = new KeyValuePair<string, string>("claude://claude.ai/epitaxy/" + host, Str(rec, "_root"));
@@ -1271,6 +1285,20 @@ static class Data
             return last - nf.LastWriteTimeUtc > TimeSpan.FromHours(5) ? null : p;
         }
         catch { return null; }
+    }
+
+    // The green dot: a note the chat wrote that still describes where it stands. Once the chat carries on
+    // past the note (you typed something after it, or messages kept coming for more than the few minutes
+    // Claude takes to finish the turn that wrote it), the note is behind the chat, so the dot goes back to yellow.
+    static bool NoteReady(string sid, DateTime chatLastWrite, double? lastTypedTs, double? lastMsgTs)
+    {
+        var p = NoteFor(sid, chatLastWrite);
+        if (p == null) return false;
+        double noteTs;
+        try { noteTs = ToTs(new FileInfo(p).LastWriteTimeUtc); } catch { return true; }
+        if (lastTypedTs != null && lastTypedTs.Value > noteTs) return false;
+        if (lastMsgTs != null && lastMsgTs.Value > noteTs + 180) return false;
+        return true;
     }
 
     static FileInfo TranscriptOf(string sid)
