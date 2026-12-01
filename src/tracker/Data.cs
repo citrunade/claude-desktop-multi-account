@@ -1401,9 +1401,12 @@ static class Data
         try { File.Delete(Path.Combine(NotesDir, sid + ".request.json")); } catch { }
     }
 
-    public static string HandoffText(string sid, out string cwd)
+    // message: what you typed in the hand-off list for the new chat to do next; it goes last and wins.
+    public static string HandoffText(string sid, out string cwd, string message = null)
     {
         cwd = null;
+        string next = string.IsNullOrWhiteSpace(message) ? "" :
+            "\n\nWhat I want you to do next (this comes from me now and overrides any next step above where they differ):\n\n" + message.Trim();
         string path = null;
         foreach (var dir in SafeDirs(ProjectsDir))
         {
@@ -1460,20 +1463,21 @@ static class Data
             withNote.Append("\nThe old chat wrote this hand-off note itself just before the move. It holds the goal, what was decided and why, what is done and half-done, and the next step:\n\n");
             withNote.Append("----- hand-off note -----\n" + note + "\n----- end of note -----\n\n");
             withNote.Append(after + fallback);
-            withNote.Append("Tell me in a few lines where things stand, then carry on from the note's next step.");
+            withNote.Append(next.Length > 0 ? "Tell me in a few lines where things stand, then do what I ask below." : "Tell me in a few lines where things stand, then carry on from the note's next step.");
+            withNote.Append(next);
             // The text travels in a link to the Claude app, and Windows caps that at about 32,000 characters.
             if (note.Length > 0 && Uri.EscapeDataString(withNote.ToString()).Length < 24000) return withNote.ToString();
             sb.Append("\nThe old chat wrote a hand-off note itself just before the move: " + notePath + "\n");
             sb.Append("Read that note first: it holds the goal, what was decided and why, what is done and half-done, and the next step.\n");
             sb.Append(after + fallback);
-            sb.Append("Then tell me in a few lines where things stand and carry on from the note's next step.");
-            return sb.ToString();
+            sb.Append(next.Length > 0 ? "Then tell me in a few lines where things stand and do what I ask below." : "Then tell me in a few lines where things stand and carry on from the note's next step.");
+            return sb.ToString() + next;
         }
 
         sb.Append("Full transcript (one JSON message per line, newest at the bottom): " + path + "\n\n");
         sb.Append("Read the end of the transcript first (the last few hundred lines are usually enough) to see what was asked, what was done, and what is still open. Then tell me in a few lines where things stand and carry on.\n\n");
         sb.Append("The last messages were:\n\n" + string.Join("\n\n", said.Select(s => s.Value)));
-        return sb.ToString();
+        return sb.ToString() + next;
     }
 }
 

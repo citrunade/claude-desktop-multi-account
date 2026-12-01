@@ -26,7 +26,10 @@ class HandoffPicker : Form
     readonly string sid, chatTitle;
     readonly List<Row> rows = new List<Row>();
     readonly string noteLine; readonly bool noteReady;
-    readonly Font fHead, fSub, fName, fSmall, fTiny, fBadge, fGlyph;
+    readonly Font fHead, fSub, fName, fSmall, fTiny, fBadge, fGlyph, fBox;
+    // What you want the new chat to do next; added to the end of the hand-off text.
+    readonly TextBox box;
+    Rectangle boxR;
     int hover = -1;
     bool done;
 
@@ -47,6 +50,15 @@ class HandoffPicker : Form
         fTiny = new Font("Segoe UI", 7.5f);
         fBadge = new Font("Segoe UI Semibold", 7f);
         fGlyph = new Font("Segoe MDL2 Assets", 9f);
+        fBox = new Font("Segoe UI", 9f);
+
+        box = new TextBox
+        {
+            Multiline = true, WordWrap = true, AcceptsReturn = false, BorderStyle = BorderStyle.None,
+            BackColor = Color.FromArgb(38, 37, 34), ForeColor = Ui.Text, Font = fBox, ScrollBars = ScrollBars.None,
+        };
+        box.GotFocus += (s, e) => Invalidate(); box.LostFocus += (s, e) => Invalidate();
+        Controls.Add(box);
 
         var state = ClaudeTray.State;
         double now = Ui.Now();
@@ -113,7 +125,7 @@ class HandoffPicker : Form
         hover = rows.FindIndex(r => !r.full);
     }
 
-    const int HeadH = 58, RowH = 64, FootH = 38, Pad = 8, W = 340;
+    const int HeadH = 58, RowH = 64, FootH = 38, Pad = 8, W = 340, BoxH = 62, CapH = 20;
 
     void Layout0()
     {
@@ -121,6 +133,14 @@ class HandoffPicker : Form
         foreach (var r in rows) { r.r = new Rectangle(P(Pad), y, P(W) - P(Pad) * 2, P(RowH)); y += P(RowH) + P(2); }
         if (rows.Count == 0) y += P(44);
         y += P(Pad) - P(2);
+        box.Visible = rows.Count > 0;
+        if (rows.Count > 0)
+        {
+            y += P(CapH);   // caption above the box
+            boxR = new Rectangle(P(Pad), y, P(W) - P(Pad) * 2, P(BoxH));
+            box.Bounds = Rectangle.Inflate(boxR, -P(10), -P(7));
+            y += P(BoxH) + P(Pad);
+        }
         if (noteLine != null) y += P(FootH);
         ClientSize = new Size(P(W), y);
     }
@@ -136,7 +156,7 @@ class HandoffPicker : Form
         Owner = owner.FindForm();   // an owned window always sits above its owner, even as the panel re-raises itself
         Panel.MenusOpen++;
         // Shown once the click that opened it has finished, so the panel taking that click doesn't close it.
-        owner.BeginInvoke((Action)(() => { shownAt = DateTime.UtcNow; Show(); Activate(); }));
+        owner.BeginInvoke((Action)(() => { shownAt = DateTime.UtcNow; Show(); Activate(); if (box.Visible) box.Focus(); }));
     }
     DateTime shownAt = DateTime.MaxValue;
 
@@ -165,7 +185,7 @@ class HandoffPicker : Form
     {
         Panel.MenusOpen = Math.Max(0, Panel.MenusOpen - 1);
         foreach (var r in rows) if (r.icon != null) r.icon.Dispose();
-        foreach (var f in new[] { fHead, fSub, fName, fSmall, fTiny, fBadge, fGlyph }) f.Dispose();
+        foreach (var f in new[] { fHead, fSub, fName, fSmall, fTiny, fBadge, fGlyph, fBox }) f.Dispose();
         base.OnFormClosed(e);
     }
 
@@ -182,6 +202,8 @@ class HandoffPicker : Form
             }
             return true;
         }
+        // Shift+Enter is a new line in the message; Enter alone moves the chat.
+        if (k == (Keys.Enter | Keys.Shift) && box.Focused) { box.SelectedText = Environment.NewLine; return true; }
         if (k == Keys.Enter) { Pick(hover); return true; }
         return base.ProcessCmdKey(ref msg, k);
     }
@@ -206,8 +228,9 @@ class HandoffPicker : Form
         if (done || i < 0 || i >= rows.Count || rows[i].full) return;
         done = true;
         int n = rows[i].n;
+        string message = box.Text.Trim();
         Close();
-        ClaudeTray.HandoffAfterNote(sid, n);
+        ClaudeTray.HandoffAfterNote(sid, n, message.Length > 0 ? message : null);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -230,6 +253,14 @@ class HandoffPicker : Form
             TextRenderer.DrawText(g, "No other account can be opened. Add one in Accounts.", fSmall, new Rectangle(P(Pad), P(HeadH), Width - P(Pad) * 2, P(44)), Ui.Faint, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
 
         for (int i = 0; i < rows.Count; i++) DrawAccount(g, rows[i], i == hover);
+
+        if (rows.Count > 0)
+        {
+            TextRenderer.DrawText(g, "Message for the new chat (optional)", fTiny, new Point(x, boxR.Y - P(CapH) + P(2)), Ui.Dim, TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, "Shift+Enter: new line", fTiny, new Rectangle(x, boxR.Y - P(CapH) + P(2), boxR.Right - x - P(8), P(14)), Ui.Faint, TextFormatFlags.NoPadding | TextFormatFlags.Right);
+            using (var p = Ui.Rounded(boxR, P(8))) using (var b = new SolidBrush(box.BackColor)) g.FillPath(b, p);
+            using (var p = Ui.Rounded(boxR, P(8))) using (var pen = new Pen(box.Focused ? Color.FromArgb(140, Ui.Blue) : Ui.Line)) g.DrawPath(pen, p);
+        }
 
         if (noteLine != null)
         {

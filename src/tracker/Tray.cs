@@ -546,7 +546,8 @@ static class ClaudeTray
     // or if no note comes within a few minutes, it moves straight away as before.
     static readonly HashSet<string> waitingForNote = new HashSet<string>();
     const int NoteWaitSeconds = 270;
-    public static void HandoffAfterNote(string sid, int n)
+    // message: what you typed for the new chat to do next (or null).
+    public static void HandoffAfterNote(string sid, int n, string message = null)
     {
         if (waitingForNote.Contains(sid))
         {
@@ -555,9 +556,9 @@ static class ClaudeTray
         }
         string why = null;
         try { why = Data.WhyNotAskForNote(sid); } catch { why = "error"; }
-        if (why != null) { Handoff(sid, n, true); return; }
+        if (why != null) { Handoff(sid, n, true, message: message); return; }
         DateTime asked;
-        try { asked = Data.AskForNote(sid); } catch { Handoff(sid, n, true); return; }
+        try { asked = Data.AskForNote(sid); } catch { Handoff(sid, n, true, message: message); return; }
         waitingForNote.Add(sid);
         tray.ShowBalloonTip(6000, "Writing a hand-off note first", "The chat is writing a short note about where it stands. It moves to the new account as soon as the note is saved.", ToolTipIcon.Info);
         var started = DateTime.UtcNow;
@@ -571,7 +572,7 @@ static class ClaudeTray
             waitingForNote.Remove(sid);
             Data.DropNoteRequest(sid);
             if (!done) tray.ShowBalloonTip(6000, "No note came", "The chat didn't write its note in time, so it moves with its transcript instead.", ToolTipIcon.Info);
-            Handoff(sid, n, true);
+            Handoff(sid, n, true, message: message);
         };
         timer.Start();
     }
@@ -605,11 +606,11 @@ static class ClaudeTray
         return false;
     }
 
-    public static void Handoff(string sid, int n, bool send = false, string doneTitle = null, bool fallback = false)
+    public static void Handoff(string sid, int n, bool send = false, string doneTitle = null, bool fallback = false, string message = null)
     {
         string cwd;
         string text = null;
-        try { text = Data.HandoffText(sid, out cwd); } catch { cwd = null; }
+        try { text = Data.HandoffText(sid, out cwd, message); } catch { cwd = null; }
         if (text == null) { tray.ShowBalloonTip(3000, "Claude Tracker", "Couldn't read that conversation.", ToolTipIcon.Warning); return; }
         try { Clipboard.SetText(text); } catch { }   // backup in case the text doesn't land in the new chat
         // Kept as pending: the old chat stays in the panel until a new chat really starts with this text
@@ -632,7 +633,7 @@ static class ClaudeTray
             var sentAt = DateTime.UtcNow;
             AutoSend.NewChatAndPaste(n, panel, moved, send, ok =>
             {
-                if (!ok) Handoff(sid, n, send, doneTitle, true);
+                if (!ok) Handoff(sid, n, send, doneTitle, true, message);
                 else
                 {
                     NoteNewChat(n);
