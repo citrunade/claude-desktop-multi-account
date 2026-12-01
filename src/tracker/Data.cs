@@ -850,8 +850,11 @@ static class Data
             // Finished stays hidden until the conversation gets new activity after it was finished.
             double finished = marks.FinishedAt(r.Sid);
             // Ticked while still working (or with a job left running): it leaves at once and comes back
-            // only once it has finished a turn after the tick.
-            if (finished > 0 && (cat == "working" || last <= finished + 5)) continue;
+            // only once it has finished a turn after the tick. Picked up again after the tick (a message you
+            // typed, or a working stretch that began after it) brings it back at once, working or not.
+            bool resumed = (r.A.LastTypedTs ?? 0) > finished + 5
+                || (busy && (Dbl(Get(info, "statusUpdatedAt")) ?? 0) / 1000 > finished + 5);
+            if (finished > 0 && !resumed && (cat == "working" || last <= finished + 5)) continue;
             // Handed off: it carries on in the new chat, so it leaves the list like a finished one.
             double handed;
             if (handedOff.TryGetValue(r.Sid, out handed) && last <= handed + 5 && cat != "working" && !marks.IsPinned(r.Sid)) continue;
