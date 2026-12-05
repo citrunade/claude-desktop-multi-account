@@ -1232,6 +1232,30 @@ static class Data
         return OpenInAccount(p, "claude://claude.ai/epitaxy/" + host);
     }
 
+    // Whether a chat started since `since` holds this text (so a message carrying it was really sent).
+    // Only chats created since then count, so an older chat that merely mentions the text doesn't.
+    public static bool TextSentSince(string text, DateTime since)
+    {
+        try
+        {
+            foreach (var dir in Directory.GetDirectories(ProjectsDir))
+                foreach (var path in SafeFiles(dir, "*.jsonl"))
+                {
+                    var fi = new FileInfo(path);
+                    if (fi.LastWriteTime < since || fi.CreationTime < since) continue;
+                    try
+                    {
+                        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        using (var sr = new StreamReader(fs))
+                            if (sr.ReadToEnd().Contains(text)) return true;
+                    }
+                    catch { }
+                }
+        }
+        catch { }
+        return false;
+    }
+
     public static bool StartConversation(int n, string prompt = null, string folder = null)
     {
         var p = Profiles().FirstOrDefault(x => x.N == n && x.CanStart);

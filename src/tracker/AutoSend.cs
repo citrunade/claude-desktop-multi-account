@@ -9,7 +9,10 @@ using System.Windows.Forms;
 static class AutoSend
 {
     // Call from any thread after the new chat was opened. ui: a control whose thread pumps messages.
-    public static void Run(int n, Control ui, Action<bool> done)
+    // text: the message the new chat was opened with. When given, Enter counts as sent only once a chat
+    // started since `since` holds it; Enter that landed before the chat's box was ready is pressed again,
+    // and if that still doesn't send it, the message is pasted into a new chat the way a hand-off is.
+    public static void Run(int n, Control ui, Action<bool> done, string text = null, DateTime? since = null)
     {
         ThreadPool.QueueUserWorkItem(_ =>
         {
@@ -22,9 +25,57 @@ static class AutoSend
                 if (win == IntPtr.Zero) { Note("enter not sent, account " + n + " window never appeared"); Report(ui, done, false); return; }
                 Thread.Sleep(6000);
             }
-            try { ui.BeginInvoke((Action)(() => PressEnter(win, ok => done(ok)))); }
-            catch { Report(ui, done, false); }
+            if (text == null)
+            {
+                try { ui.BeginInvoke((Action)(() => PressEnter(win, ok => done(ok)))); }
+                catch { Report(ui, done, false); }
+                return;
+            }
+            DateTime from = since ?? DateTime.Now.AddMinutes(-1);
+            for (int attempt = 1; attempt <= 3; attempt++)
+            {
+                bool front = PressEnterAndWait(ui, win);
+                if (Sent(text, from, 12)) { Note("account " + n + ": message went out after enter #" + attempt); Report(ui, done, true); return; }
+                Note("account " + n + ": enter #" + attempt + (front ? " pressed but the message didn't go out" : " not pressed, window not in front"));
+                Thread.Sleep(2000 * attempt);   // give the chat's page longer before the next try
+                win = Data.AccountWindow(n);
+                if (win == IntPtr.Zero) break;
+            }
+            // Last resort: the way a hand-off is sent (new chat, paste, Enter). Puts back what was on the clipboard.
+            Note("account " + n + ": pasting the message into a new chat instead");
+            string saved = null;
+            Invoke(ui, () => { try { if (Clipboard.ContainsText()) saved = Clipboard.GetText(); } catch { } });
+            var pasted = new ManualResetEvent(false);
+            NewChatAndPaste(n, ui, text, true, ok => pasted.Set());
+            pasted.WaitOne(30000);
+            if (saved != null) Invoke(ui, () => { try { Clipboard.SetText(saved); } catch { } });
+            bool ok2 = Sent(text, from, 12);
+            Note("account " + n + ": " + (ok2 ? "message went out after pasting" : "message still not sent"));
+            Report(ui, done, ok2);
         });
+    }
+
+    static bool Sent(string text, DateTime from, int seconds)
+    {
+        for (int i = 0; i < seconds * 2; i++)
+        {
+            if (Data.TextSentSince(text, from)) return true;
+            Thread.Sleep(500);
+        }
+        return false;
+    }
+
+    static bool PressEnterAndWait(Control ui, IntPtr win)
+    {
+        bool front = false; var ev = new ManualResetEvent(false);
+        try { ui.BeginInvoke((Action)(() => PressEnter(win, ok => { front = ok; ev.Set(); }))); } catch { return false; }
+        ev.WaitOne(5000);
+        return front;
+    }
+
+    static void Invoke(Control ui, Action a)
+    {
+        try { ui.Invoke(a); } catch { }
     }
 
     // The hand-off for a chat with a folder. Opening a chat from outside the app in a folder always makes

@@ -375,17 +375,18 @@ static class ClaudeTray
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 bool opened = false;
+                var asked = DateTime.Now.AddSeconds(-2);
                 try { opened = Data.StartConversation(nn, KeepClockText); } catch { }
                 if (!opened) { clockBusy = false; ClockNote("account " + nn, "couldn't open a new chat"); return; }
                 NoteNewChat(nn);
                 AutoSend.Run(nn, panel, sent =>
                 {
                     clockBusy = false;
-                    ClockNote("account " + nn, sent ? "sent" : "not sent: its window wasn't in front; retrying in 15 minutes");
-                    // Not sent (its window wasn't in front): try again in 15 minutes rather than in 5 hours.
+                    ClockNote("account " + nn, sent ? "sent (seen in the chat)" : "not sent; retrying in 15 minutes");
+                    // Not sent: try again in 15 minutes rather than in 5 hours.
                     if (!sent) clockStarts[nn.ToString()] = Data.Now() - 5 * 3600 + 15 * 60;
                     else tray.ShowBalloonTip(4000, "Started " + name + "'s 5-hour clock", "Sent a one-line message so its 5-hour limit resets 5 hours from now.", ToolTipIcon.Info);
-                });
+                }, KeepClockText, asked);
             });
             return;   // one account per refresh
         }
