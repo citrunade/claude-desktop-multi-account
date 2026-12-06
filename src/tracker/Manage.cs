@@ -236,7 +236,7 @@ class ManageForm : Form
             var st = Accounts.Load(); st.autoHandoff = AutoModes[idx]; Accounts.Save(st);
             skipEnabled(idx);
         });
-        Setting("When a chat hits its limit", "It moves to the suggested account: one with room left in its 5 hours whose weekly allowance is most likely to go unused. Close calls go to the one that resets sooner.", auto);
+        Setting("When a chat hits its limit", "As soon as a chat saves its hand-off note near the 5-hour limit (or runs into the limit without one), it moves to the suggested account: one with room left in its 5 hours whose weekly allowance is most likely to go unused. Close calls go to the one that resets sooner.", auto);
         capWeek.Left = P(ColX); orLabel.Left = P(ColX) + half; capFive.Left = P(ColX) + half + P(28);
         capLabel = Setting("Skip an account once it has used", "An account past either amount isn't suggested.", capWeek, orLabel, capFive);
         skipEnabled(Math.Max(0, Array.IndexOf(AutoModes, mode)));

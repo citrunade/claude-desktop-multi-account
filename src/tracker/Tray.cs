@@ -412,34 +412,56 @@ static class ClaudeTray
             foreach (var cat in new[] { "unseen", "waiting", "pinned" })
                 foreach (Dictionary<string, object> it in Arr(acct, cat))
                 {
-                    if (!(it.ContainsKey("limited") && it["limited"] is bool && (bool)it["limited"])) continue;
-                    var sid = (string)it["sessionId"];
-                    if (handedOff.Contains(sid)) continue;
-                    // Only fresh ones: a limit hit more than 15 minutes ago was already seen.
-                    if (now - Num(it["lastActivity"]) > 15 * 60) { Remember(sid); continue; }
+                    var sid = it["sessionId"] as string;
+                    if (sid == null || handedOff.Contains(sid)) continue;
+                    // The usual trigger: the chat saved its hand-off note because its 5 hours reached the
+                    // note line (95% by default) and stopped. A chat that ran into the limit itself (the
+                    // note was off or never came) still moves too.
+                    double noteAt = LimitNoteAt(sid);
+                    bool noted = !double.IsNaN(noteAt);
+                    bool limited = it.ContainsKey("limited") && it["limited"] is bool && (bool)it["limited"];
+                    if (!noted && !limited) continue;
+                    // Only fresh ones: a note or limit from more than 15 minutes ago was already seen.
+                    if (now - (noted ? noteAt : Num(it["lastActivity"])) > 15 * 60) { Remember(sid); continue; }
                     var to = SuggestAccount(d, now, from);   // the same pick the hand-off card suggests
                     if (to == null) continue;   // nowhere better to go right now; try again next refresh
                     Remember(sid);
                     int n = Convert.ToInt32(to["n"]);
                     string title = (string)it["title"], toName = (string)to["name"], fromName = (string)acct["name"];
+                    string what = noted ? "is nearly at " + fromName + "'s 5-hour limit and saved its hand-off note"
+                                        : "hit " + fromName + "'s limit";
                     if (mode == "send")
                     {
                         Handoff(sid, n, true, toName);
-                        tray.ShowBalloonTip(6000, "Moving to " + toName, "\"" + title + "\" hit " + fromName + "'s limit. Continuing it in a new chat on " + toName + "; your mouse and keys pause for a moment while it sends.", ToolTipIcon.Info);
+                        tray.ShowBalloonTip(6000, "Moving to " + toName, "\"" + title + "\" " + what + ". Continuing it in a new chat on " + toName + "; your mouse and keys pause for a moment while it sends.", ToolTipIcon.Info);
                     }
                     else if (mode == "auto")
                     {
                         Handoff(sid, n);
-                        tray.ShowBalloonTip(6000, "Moved to " + toName, "\"" + title + "\" hit " + fromName + "'s limit. It's ready in a new chat on " + toName + ": press Enter there to continue.", ToolTipIcon.Info);
+                        tray.ShowBalloonTip(6000, "Moved to " + toName, "\"" + title + "\" " + what + ". It's ready in a new chat on " + toName + ": press Enter there to continue.", ToolTipIcon.Info);
                     }
                     else
                     {
                         pendingHandoff = () => Handoff(sid, n);
-                        tray.ShowBalloonTip(15000, fromName + " hit its limit", "\"" + title + "\" stopped. Click here to continue it on " + toName + ".", ToolTipIcon.Info);
+                        tray.ShowBalloonTip(15000, noted ? fromName + " is nearly full" : fromName + " hit its limit", "\"" + title + "\" " + what + " and stopped. Click here to continue it on " + toName + ".", ToolTipIcon.Info);
                     }
                     return;   // one at a time
                 }
         }
+    }
+
+    // When the chat saved the hand-off note the limits plugin asked for at the 5-hour note line (seconds),
+    // or NaN. Notes asked for by the hand-off button or a quiet chat don't count: those aren't about the limit.
+    static double LimitNoteAt(string sid)
+    {
+        var st = Data.ReadJson(Path.Combine(Data.NotesDir, sid + ".state.json"));
+        if (st == null || Data.Str(st, "stage") != "written") return double.NaN;
+        string why = Data.Str(st, "why"), window = Data.Str(st, "window") ?? "";
+        if (why == null) why = window.StartsWith("request-") ? "move" : "limit";
+        if (why != "limit") return double.NaN;
+        var at = Data.Dbl(Data.Get(st, "at"));
+        if (at == null || Data.NoteFor(sid) == null) return double.NaN;
+        return at.Value / 1000.0;
     }
 
     static void Remember(string sid)
