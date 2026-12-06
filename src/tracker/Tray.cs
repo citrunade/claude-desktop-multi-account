@@ -395,12 +395,16 @@ static class ClaudeTray
     // ---------- hand-off when a conversation hits its limit ----------
     static Action pendingHandoff;
     static HashSet<string> handedOff;
+    static DateTime autoBusyUntil = DateTime.MinValue;
     static string HandedOffFile { get { return Path.Combine(Accounts.TrackerDir, "auto-handoffs.json"); } }
 
     static void AutoHandoff(Dictionary<string, object> d, double now)
     {
         string mode = Accounts.Load().autoHandoff ?? "ask";
         if (mode == "off") return;
+        // One move at a time: each uses the clipboard and the account's window, so two at once mix their
+        // pastes into one chat. The next waits until the last one's new chat has started (or a minute and a half).
+        if (DateTime.UtcNow < autoBusyUntil) return;
         if (handedOff == null)
         {
             handedOff = new HashSet<string>();
@@ -430,6 +434,7 @@ static class ClaudeTray
                     string title = (string)it["title"], toName = (string)to["name"], fromName = (string)acct["name"];
                     string what = noted ? "is nearly at " + fromName + "'s 5-hour limit and saved its hand-off note"
                                         : "hit " + fromName + "'s limit";
+                    if (mode == "send" || mode == "auto") autoBusyUntil = DateTime.UtcNow.AddSeconds(90);
                     if (mode == "send")
                     {
                         Handoff(sid, n, true, toName);
@@ -705,7 +710,14 @@ static class ClaudeTray
                 {
                     panel.BeginInvoke((Action)(() =>
                     {
-                        if (started) { AutoSend.Note("hand-off check " + attempt + ": new chat started"); Fetch(); return; }
+                        if (started)
+                        {
+                            AutoSend.Note("hand-off check " + attempt + ": new chat started");
+                            // The next automatic move may go once this one has settled.
+                            var soon = DateTime.UtcNow.AddSeconds(5);
+                            if (autoBusyUntil > soon) autoBusyUntil = soon;
+                            Fetch(); return;
+                        }
                         if (attempt >= SendChecks.Length - 1 || win == IntPtr.Zero)
                         {
                             AutoSend.Note("hand-off check " + attempt + ": no new chat; " + (win == IntPtr.Zero ? "account window gone" : "giving up") + ", asked you to press Enter");
