@@ -32,7 +32,7 @@ static class Data
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
     public static double Now() { return (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds; }
-    static double ToTs(DateTime utc) { return (utc - new DateTime(1970, 1, 1)).TotalSeconds; }
+    public static double ToTs(DateTime utc) { return (utc - new DateTime(1970, 1, 1)).TotalSeconds; }
 
     // ---------- small helpers ----------
     public static Dictionary<string, object> ReadJson(string path)
@@ -1407,7 +1407,8 @@ static class Data
     }
 
     // Leaves the request the limits plugin in that chat picks up within a few seconds.
-    // why: "move" (the hand-off button) or "quiet" (nearly an hour without activity); the plugin words its ask by it.
+    // why: "move" (the hand-off button), "quiet" (nearly an hour without activity) or "limit" (its account
+    // crossed the 5-hour note line while it sat idle); the plugin words its ask by it.
     public static DateTime AskForNote(string sid, string why = "move")
     {
         var now = DateTime.UtcNow;

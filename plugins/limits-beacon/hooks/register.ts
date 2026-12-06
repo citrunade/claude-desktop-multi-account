@@ -57,7 +57,10 @@ const instruction = (path: string, pct: number) =>
   `After saving it, reply with one line saying the note is saved and stop.`
 
 const asked = (path: string, why: string) =>
-  (why === 'quiet'
+  (why === 'limit'
+    ? `This account has nearly used up its 5-hour limit. Don't start anything new. ` +
+      `Write a hand-off note so a new chat on another account can carry on, then stop.\n\n`
+    : why === 'quiet'
     ? `This chat has been quiet for almost an hour, and Claude's memory of it runs out at one hour. ` +
       `While that is still cheap, write a hand-off note so this work can be picked up later (here or in a new chat), then stop.\n\n`
     : `I'm moving this chat to another account now. Don't start anything new. ` +
@@ -97,7 +100,7 @@ async function checkRequest($: EngineInterface) {
   try {
     const r = JSON.parse(await $.fs.read(req))
     at = Number(r.at) || 0
-    if (r.why === 'quiet') why = 'quiet'
+    if (r.why === 'quiet' || r.why === 'limit') why = r.why
   } catch { return }
   const now = await $.clock.now()
   // A quiet-chat request is only worth it before Claude's hour of memory runs out: the tracker asks at
@@ -109,7 +112,7 @@ async function checkRequest($: EngineInterface) {
   if (st?.requested === at) { handled.add(key); return }
   handled.add(key)
   // A window name of its own, so the 5-hour stop can still ask for a fresh note later in this window.
-  await writeStage($, id, { window: 'request-' + at, stage: 'asked', refusals: 0, at: now, requested: at, pending: true, why: why as 'move' | 'quiet' })
+  await writeStage($, id, { window: 'request-' + at, stage: 'asked', refusals: 0, at: now, requested: at, pending: true, why: why as 'move' | 'quiet' | 'limit' })
   await $.prompt.submit({ text: asked(notePath(id), why) })
 }
 
