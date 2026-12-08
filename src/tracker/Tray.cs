@@ -270,41 +270,8 @@ static class ClaudeTray
 
         Hint =SuggestAccount(d, now);
         AutoHandoff(d, now);
-        NoteAtLineWhileIdle(d, now);
         NoteBeforeForgotten(d, now);
         KeepClock(d, now);
-    }
-
-    // ---------- the 5-hour note line, for chats sitting idle ----------
-    // The limits plugin gives a chat the note instruction with the result of a step it runs, so a chat
-    // that is just waiting when its account crosses the note line (95% by default) never hears of it.
-    // Those are asked here instead, once per chat per 5-hour window; the note they write is then moved
-    // like any other (AutoHandoff). Only chats Claude still remembers cheaply (active in the last hour)
-    // and that are still running; WhyNotAskForNote says which.
-    static readonly HashSet<string> askedAtLine = new HashSet<string>();
-    static readonly Dictionary<string, DateTime> limitNoteAsked = new Dictionary<string, DateTime>();
-    static void NoteAtLineWhileIdle(Dictionary<string, object> d, double now)
-    {
-        var st = Accounts.Load();
-        if (!st.handoffNote) return;
-        foreach (Dictionary<string, object> acct in Arr(d, "accounts"))
-        {
-            double five = Pct(acct, "five_hour"), reset = ResetAt(acct, "five_hour");
-            if (double.IsNaN(five) || five < st.handoffNotePercent || double.IsNaN(reset) || reset <= now) continue;
-            foreach (var cat in new[] { "unseen", "waiting", "pinned" })
-                foreach (Dictionary<string, object> it in Arr(acct, cat))
-                {
-                    var sid = it["sessionId"] as string;
-                    string state = it["state"] as string;
-                    if (sid == null || state == "working" || state == "background") continue;   // running a step: the plugin asks it itself
-                    if (!askedAtLine.Add(sid + "|" + (long)reset)) continue;
-                    if (!double.IsNaN(LimitNoteAt(sid))) continue;
-                    string why = null;
-                    try { why = Data.WhyNotAskForNote(sid); } catch { why = "error"; }
-                    if (why != null) continue;
-                    try { limitNoteAsked[sid] = Data.AskForNote(sid, "limit"); } catch { }
-                }
-        }
     }
 
     // ---------- a hand-off note before Claude forgets a quiet chat ----------
@@ -490,13 +457,10 @@ static class ClaudeTray
 
     // When the chat saved the hand-off note the limits plugin asked for at the 5-hour note line (seconds),
     // or NaN. Notes asked for by the hand-off button or a quiet chat don't count: those aren't about the limit.
+    // Only chats busy with a task get that note (the plugin gives it with a step's result), so a chat
+    // sitting idle when its account fills up is left where it is.
     static double LimitNoteAt(string sid)
     {
-        // Asked by the tracker because its account crossed the line while it sat idle (a chat still on an
-        // older copy of the plugin records that request as a move, so go by the note's time instead).
-        DateTime askedAt;
-        if (limitNoteAsked.TryGetValue(sid, out askedAt) && Data.NoteWrittenSince(sid, askedAt))
-            try { return Data.ToTs(new FileInfo(Path.Combine(Data.NotesDir, sid + ".md")).LastWriteTimeUtc); } catch { }
         var st = Data.ReadJson(Path.Combine(Data.NotesDir, sid + ".state.json"));
         if (st == null || Data.Str(st, "stage") != "written") return double.NaN;
         string why = Data.Str(st, "why"), window = Data.Str(st, "window") ?? "";
