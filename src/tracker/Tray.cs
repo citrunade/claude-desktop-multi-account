@@ -271,6 +271,7 @@ static class ClaudeTray
         Hint =SuggestAccount(d, now);
         AutoHandoff(d, now);
         NoteBeforeForgotten(d, now);
+        NoteBeforeUpdate(d, now);
         KeepClock(d, now);
     }
 
@@ -297,9 +298,118 @@ static class ClaudeTray
                     if (!askedWhileQuiet.Add(key)) continue;
                     string why = null;
                     try { why = Data.WhyNotAskForNote(sid); } catch { why = "error"; }
-                    if (why != null) continue;   // already has a note, not running, or its account is nearly full
-                    try { Data.AskForNote(sid, "quiet"); } catch { }
+                    string title = it["title"] as string ?? sid;
+                    if (why != null)   // already has a note, not running, or its account is nearly full
+                    {
+                        NoteLog("quiet 55 min: skipped \"" + title + "\": " + NoteSkipWords(why));
+                        if (why == "closed") lock (missed) missed.Add(title);
+                        continue;
+                    }
+                    try { Data.AskForNote(sid, "quiet"); NoteLog("quiet 55 min: asked \"" + title + "\" for its note"); } catch { }
                 }
+        ShowMissed();
+    }
+
+    // ---------- a hand-off note before a Claude update closes the app ----------
+    // When the Microsoft Store has a Claude update ready but the app is open, Windows logs that it is
+    // waiting, then some minutes later closes the app to install it, and every chat closes with it
+    // (12-10 04:34 waiting, 04:44 closed). Seeing that first log line, ask every bigger chat that is
+    // sitting idle, and still inside Claude's hour of memory, for its hand-off note straight away.
+    // The request goes as a quiet-chat one, which every version of the limits plugin understands.
+    static long lastUpdateRecord = -1;
+    static DateTime updateCheckedAt = DateTime.MinValue, updateSeenAt = DateTime.MinValue, updateHandledAt = DateTime.MinValue;
+    static int updateChecking;
+    static void CheckUpdateWaiting()
+    {
+        if ((DateTime.UtcNow - updateCheckedAt).TotalSeconds < 30) return;
+        updateCheckedAt = DateTime.UtcNow;
+        if (Interlocked.Exchange(ref updateChecking, 1) == 1) return;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                // 638: not updated because the app is running; 658: install put off until it closes.
+                var q = new System.Diagnostics.Eventing.Reader.EventLogQuery("Microsoft-Windows-AppXDeploymentServer/Operational",
+                    System.Diagnostics.Eventing.Reader.PathType.LogName,
+                    "*[System[(EventID=638 or EventID=658) and TimeCreated[timediff(@SystemTime) <= 900000]]]");
+                using (var r = new System.Diagnostics.Eventing.Reader.EventLogReader(q))
+                    for (var e = r.ReadEvent(); e != null; e = r.ReadEvent())
+                        using (e)
+                        {
+                            long id = e.RecordId ?? 0;
+                            if (id <= lastUpdateRecord) continue;
+                            string text = null;
+                            try { text = e.FormatDescription(); } catch { }
+                            if (text == null) try { text = string.Join(" ", e.Properties.Select(p => Convert.ToString(p.Value))); } catch { }
+                            if (text == null || text.IndexOf("Claude_", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                            lastUpdateRecord = id;
+                            if (e.TimeCreated != null) updateSeenAt = e.TimeCreated.Value.ToUniversalTime();
+                        }
+            }
+            catch { }
+            finally { Interlocked.Exchange(ref updateChecking, 0); }
+        });
+    }
+
+    static void NoteBeforeUpdate(Dictionary<string, object> d, double now)
+    {
+        CheckUpdateWaiting();
+        if (updateSeenAt <= updateHandledAt || DateTime.UtcNow - updateSeenAt > TimeSpan.FromMinutes(15)) return;
+        // One round per update: its log lines come in pairs and bunches.
+        if (updateSeenAt - updateHandledAt < TimeSpan.FromMinutes(15)) { updateHandledAt = updateSeenAt; return; }
+        updateHandledAt = updateSeenAt;
+        if (!Accounts.Load().noteBeforeForgotten) { NoteLog("update waiting: notes before an update are off with the quiet-chat setting"); return; }
+        NoteLog("update waiting: a Claude update will close the app soon; asking idle chats for their notes");
+        int asked = 0;
+        foreach (Dictionary<string, object> acct in Arr(d, "accounts"))
+            foreach (var cat in new[] { "unseen", "waiting", "pinned" })
+                foreach (Dictionary<string, object> it in Arr(acct, cat))
+                {
+                    var sid = it["sessionId"] as string;
+                    if (sid == null) continue;
+                    string title = it["title"] as string ?? sid, state = it["state"] as string;
+                    if (state == "working" || state == "background") { NoteLog("update waiting: skipped \"" + title + "\": it's working, so it can't be asked now"); continue; }
+                    double last = Num(it["lastActivity"]);
+                    if (double.IsNaN(last) || now - last > 3600) continue;   // Claude's memory of it is gone already
+                    if (!(it["ctx"] is double || it["ctx"] is int) || Convert.ToDouble(it["ctx"]) < QuietMinContext) continue;
+                    string why = null;
+                    try { why = Data.WhyNotAskForNote(sid); } catch { why = "error"; }
+                    if (why != null) { NoteLog("update waiting: skipped \"" + title + "\": " + NoteSkipWords(why)); continue; }
+                    try { Data.AskForNote(sid, "quiet"); asked++; NoteLog("update waiting: asked \"" + title + "\" for its note"); } catch { }
+                    askedWhileQuiet.Add(sid + "|" + (long)last);   // not asked again at 55 minutes
+                }
+        if (asked > 0)
+            tray.ShowBalloonTip(8000, "Claude update coming", "Windows will close Claude soon to install an update. Asked " + asked + (asked == 1 ? " chat" : " chats") + " to save a hand-off note first.", ToolTipIcon.Info);
+    }
+
+    // ---------- telling you when a note couldn't be asked for ----------
+    static readonly List<string> missed = new List<string>();
+    static void ShowMissed()
+    {
+        string[] titles;
+        lock (missed) { if (missed.Count == 0) return; titles = missed.ToArray(); missed.Clear(); }
+        string list = string.Join(", ", titles.Take(3).Select(t => "\"" + (t.Length > 40 ? t.Substring(0, 39) + "…" : t) + "\""))
+                    + (titles.Length > 3 ? " and " + (titles.Length - 3) + " more" : "");
+        tray.ShowBalloonTip(10000, titles.Length == 1 ? "A chat missed its hand-off note" : titles.Length + " chats missed their hand-off note",
+            list + (titles.Length == 1 ? " was" : " were") + " closed before its hour of quiet was up, so no note could be asked for. Reopen it within the hour and it can still be asked.", ToolTipIcon.Warning);
+    }
+
+    static string NoteSkipWords(string why)
+    {
+        switch (why)
+        {
+            case "nochat": return "its chat file wasn't found";
+            case "note": return "it already has a fresh note";
+            case "old": return "its last message is over an hour old";
+            case "closed": return "the chat isn't open (the Claude app or the chat was closed)";
+            case "full": return "its account's 5-hour limit is used up";
+            default: return "couldn't check (" + why + ")";
+        }
+    }
+
+    public static void NoteLog(string line)
+    {
+        try { File.AppendAllText(Path.Combine(Dir, "notes.log"), DateTime.Now.ToString("MM-dd HH:mm:ss") + " " + line + Environment.NewLine); } catch { }
     }
 
     // ---------- starting each account's 5-hour clock ----------
