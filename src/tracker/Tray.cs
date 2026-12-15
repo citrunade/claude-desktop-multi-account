@@ -1644,6 +1644,7 @@ class Panel : Form
                 // Brought back from the taskbar: it can still be minimised the moment it comes to the front.
                 if (obj == 0 && IsIconic(h) && IsClaude(h)) claudeAnimUntil = DateTime.UtcNow.AddMilliseconds(700);
                 AutoTick();
+                Data.FrontChanged(() => { try { BeginInvoke((Action)(() => { Board.Invalidate(); bar.Invalidate(); })); } catch { } });
             }
             catch { }
         };
@@ -2208,16 +2209,19 @@ class Board : DoubleBufferedControl
         var r = new Rectangle(x, y, w, h - P(2));
         string link = it["open"] as string;
         string rsid = it.ContainsKey("sessionId") ? it["sessionId"] as string : null;
-        if (rsid != null && Data.OnScreen.Contains(rsid))
+        if (link != null && r.Contains(mouse)) using (var p = Ui.Rounded(r, P(7))) using (var b = new SolidBrush(Ui.Hover)) g.FillPath(b, p);
+        if (rsid != null && Data.OnScreenFront.Contains(rsid))
         {
-            // The conversation open in that account's window: a faint warm tint, a little stronger in the window in front.
-            bool front = Data.OnScreenFront.Contains(rsid);
-            using (var p = Ui.Rounded(r, P(7))) using (var b = new SolidBrush(Color.FromArgb(front ? 30 : 16, Ui.Accent))) g.FillPath(b, p);
-            using (var b = new SolidBrush(Color.FromArgb(front ? 170 : 90, Ui.Accent))) g.FillRectangle(b, r.X, r.Y + P(8), P(2), r.Height - P(16));
+            // The chat open in the Claude window you're using: a warm tint, an outline and a bar down its left edge.
+            using (var p = Ui.Rounded(r, P(7)))
+            {
+                using (var b = new SolidBrush(Color.FromArgb(38, Ui.Accent))) g.FillPath(b, p);
+                using (var pen = new Pen(Color.FromArgb(150, Ui.Accent), Math.Max(1f, owner.S))) g.DrawPath(pen, p);
+            }
+            using (var p = Ui.Rounded(new RectangleF(r.X + P(3), r.Y + P(6), P(3), r.Height - P(12)), P(1.5f))) using (var b = new SolidBrush(Ui.Accent)) g.FillPath(b, p);
         }
         if (link != null)
         {
-            if (r.Contains(mouse)) using (var p = Ui.Rounded(r, P(7))) using (var b = new SolidBrush(Ui.Hover)) g.FillPath(b, p);
             string osid = it.ContainsKey("sessionId") ? it["sessionId"] as string : null;
             Action openIt = () => { if (osid != null) ClaudeTray.OpenConversation(osid); else ClaudeTray.Open(link); };
             hits.Add(new KeyValuePair<Rectangle, Action>(r, openIt));
@@ -2253,7 +2257,7 @@ class Board : DoubleBufferedControl
         string dotTip = realKey == "idle" ? "Idle" : realKey == "working" ? (background ? "Answered; a job it started is still running" : "Working")
             : realKey == "unseen" ? "Unread answer" : realKey == "waiting" ? "Waiting for you" : "Stopped";
         if (yours == Ui.Ok && (realKey == "unseen" || realKey == "waiting")) dotTip += " · hand-off note ready";
-        if (rsid != null && Data.OnScreen.Contains(rsid)) dotTip += Data.OnScreenFront.Contains(rsid) ? " · open in the window in front" : " · open in its account's window";
+        if (rsid != null && Data.OnScreenFront.Contains(rsid)) dotTip += " · open in the Claude window you're using";
         tips.Add(new KeyValuePair<Rectangle, string>(new Rectangle(x, y, P(24), h - P(2)), dotTip));
 
         int tx = x + P(24), tw = w - P(24) - P(64);

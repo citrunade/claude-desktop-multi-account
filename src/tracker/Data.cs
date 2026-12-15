@@ -526,12 +526,43 @@ static class Data
     }
 
     // The conversation each account's window shows (the one focused last there), by transcript id;
-    // OnScreenFront is the one in the window that is in front, if a Claude window is.
+    // OnScreenFront is the one in the Claude window you're using: the one in front, or the one you were in
+    // before clicking the tracker itself. Another program in front clears it.
     public static volatile HashSet<string> OnScreen = new HashSet<string>(), OnScreenFront = new HashSet<string>();
+    static volatile Dictionary<string, HashSet<string>> onScreenByRoot = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+    static string activeRoot;
+    static readonly object fgLock = new object();
+
+    // The account folder of the Claude window you're using, kept while the tracker's own windows are in front.
+    static string ActiveRoot()
+    {
+        uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+        lock (fgLock)
+        {
+            if (pid != 0 && pid != (uint)Process.GetCurrentProcess().Id) activeRoot = ForegroundRoot();
+            return activeRoot;
+        }
+    }
+    static void SetFront()
+    {
+        var root = ActiveRoot(); HashSet<string> f;
+        OnScreenFront = root != null && onScreenByRoot.TryGetValue(root, out f) ? f : new HashSet<string>();
+    }
+    // Called when the front window changes, so the mark moves at once instead of at the next refresh.
+    public static void FrontChanged(Action changed)
+    {
+        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+        {
+            var was = OnScreenFront;
+            try { SetFront(); } catch { }
+            if (!was.SetEquals(OnScreenFront)) changed();
+        });
+    }
 
     static void NoteOnScreen(Dictionary<string, Dictionary<string, object>> recs)
     {
-        var root = ForegroundRoot();
+        string root;
+        lock (fgLock) root = ForegroundRoot();   // only a Claude window really in front marks a chat seen
         var tops = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
         foreach (var rec in recs.Values)
         {
@@ -539,11 +570,16 @@ static class Data
             Dictionary<string, object> cur;
             if (!tops.TryGetValue(rr, out cur) || (Dbl(Get(rec, "lastFocusedAt")) ?? 0) > (Dbl(Get(cur, "lastFocusedAt")) ?? 0)) tops[rr] = rec;
         }
-        var on = new HashSet<string>(); var front = new HashSet<string>();
+        var on = new HashSet<string>(); var byRoot = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var kv in tops)
+        {
+            var ids = new HashSet<string>();
             foreach (var k in new[] { Str(kv.Value, "cliSessionId"), Str(kv.Value, "lastAssistantCliSessionId") })
-                if (k != null) { on.Add(k); if (root != null && string.Equals(kv.Key, root, StringComparison.OrdinalIgnoreCase)) front.Add(k); }
-        OnScreen = on; OnScreenFront = front;
+                if (k != null) { on.Add(k); ids.Add(k); }
+            byRoot[kv.Key] = ids;
+        }
+        OnScreen = on; onScreenByRoot = byRoot;
+        SetFront();
         if (root == null) return;
         Dictionary<string, object> top = null;
         foreach (var rec in recs.Values)
