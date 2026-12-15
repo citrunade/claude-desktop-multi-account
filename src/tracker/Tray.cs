@@ -123,6 +123,10 @@ static class ClaudeTray
         }
         if (args.Length > 0 && args[0] == "--manage") { Application.Run(new ManageForm()); return; }
 
+        // Started again by itself because the screen's scale changed (see CheckScale).
+        int at = Array.IndexOf(args, "--rescaled");
+        if (at >= 0 && at + 1 < args.Length) int.TryParse(args[at + 1], out rescaledFor);
+
         bool first;
         var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\ClaudeTracker.Show");
         using (var mutex = new Mutex(true, "Local\\ClaudeTracker.Tray", out first))
@@ -164,17 +168,70 @@ static class ClaudeTray
             auto.Start();
             panel.WatchForeground();
             var tick = new System.Windows.Forms.Timer { Interval = 1000 };
-            tick.Tick += (s, e) => { if (panel.Visible) panel.Invalidate(true); };
+            tick.Tick += (s, e) => { if (panel.Visible) panel.Invalidate(true); CheckScale(); };
             tick.Start();
 
             Fetch();
             ShowPanel();
             // "Open all accounts when Windows starts": only right after sign-in, not when you restart the widget.
             var al = Accounts.Load().autoLaunchAccounts;
-            if (al != null && al.Count > 0 && Environment.TickCount >= 0 && Environment.TickCount < 15 * 60 * 1000)
-                ThreadPool.QueueUserWorkItem(_ => { Thread.Sleep(3000); Data.AutoLaunchAll(); });
+            if (rescaledFor == 0 && al != null && al.Count > 0 && Environment.TickCount >= 0 && Environment.TickCount < 15 * 60 * 1000)
+            {
+                openingAccounts = true;
+                ThreadPool.QueueUserWorkItem(_ => { try { Thread.Sleep(3000); Data.AutoLaunchAll(); } catch { } finally { openingAccounts = false; } });
+            }
             Application.Run();
         }
+        // Only now, with the old one's lock let go: the new one would see it running and quit.
+        if (restartFor != 0)
+            try { Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--rescaled " + restartFor) { UseShellExecute = false }); } catch { }
+    }
+
+    // ---------- keeping sharp when the screen's scale changes ----------
+    // Windows tells a program the screen's scale once, when it starts. Right after sign-in that can still
+    // be 100% on a 200% screen, and from then on Windows stretches everything the tracker draws, which looks
+    // pixelated. The same happens when you change the scale. So when the main screen's real scale differs
+    // from the one it started with, the tracker starts itself again, once nothing is in progress.
+    static int rescaledFor, restartFor, scaleOffTicks;
+    static volatile bool openingAccounts;
+    static DateTime holdUntil = DateTime.MinValue;
+    // Something is under way that a restart would cut off (a hand-off, an account being opened).
+    static void Hold(int seconds)
+    {
+        var t = DateTime.UtcNow.AddSeconds(seconds);
+        if (t > holdUntil) holdUntil = t;
+    }
+
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT p, uint flags);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
+    // The main screen's real scale (96 = 100%), or 0 when Windows can't say (before Windows 10 1607).
+    static int ScreenDpi()
+    {
+        try
+        {
+            var was = SetThreadDpiAwarenessContext((IntPtr)(-3));   // per monitor: otherwise it answers with the old scale
+            if (was == IntPtr.Zero) return 0;
+            try { uint x, y; return GetDpiForMonitor(MonitorFromPoint(new POINT(), 1), 0, out x, out y) == 0 ? (int)x : 0; }
+            finally { SetThreadDpiAwarenessContext(was); }
+        }
+        catch { return 0; }
+    }
+
+    static void CheckScale()
+    {
+        int dpi = ScreenDpi();
+        // Already restarted for this scale and Windows still gave the old one: don't keep trying.
+        if (dpi == 0 || dpi == panel.Dpi || dpi == rescaledFor) { scaleOffTicks = 0; return; }
+        if (++scaleOffTicks < 3) return;   // let it settle
+        if (openingAccounts || clockBusy || waitingForNote.Count > 0 || DateTime.UtcNow < holdUntil || DateTime.UtcNow < autoBusyUntil) return;
+        if (Control.MouseButtons != MouseButtons.None) return;   // dragging or resizing
+        foreach (Form f in Application.OpenForms)
+            if (f.Visible && f != panel && !(f is BarWindow) && !(f is SnapGhost)) return;   // settings or a hand-off card is open
+        restartFor = dpi;
+        tray.Visible = false;
+        Application.Exit();   // the place isn't saved here: every move already saved it
     }
 
     // ---------- data ----------
@@ -558,6 +615,7 @@ static class ClaudeTray
                     else
                     {
                         pendingHandoff = () => Handoff(sid, n);
+                        Hold(60);   // time to click the message
                         tray.ShowBalloonTip(15000, noted ? fromName + " is nearly full" : fromName + " hit its limit", "\"" + title + "\" " + what + " and stopped. Click here to continue it on " + toName + ".", ToolTipIcon.Info);
                     }
                     return;   // one at a time
@@ -668,6 +726,7 @@ static class ClaudeTray
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
     static void Act(Func<bool> work, string failed)
     {
+        Hold(15);
         AllowSetForegroundWindow(-1);
         ThreadPool.QueueUserWorkItem(_ =>
         {
@@ -748,6 +807,7 @@ static class ClaudeTray
 
     public static void Handoff(string sid, int n, bool send = false, string doneTitle = null, bool fallback = false, string message = null)
     {
+        Hold(90);
         string cwd;
         string text = null;
         try { text = Data.HandoffText(sid, out cwd, message); } catch { cwd = null; }
@@ -809,6 +869,7 @@ static class ClaudeTray
     static readonly int[] SendChecks = { 6000, 5000, 8000, 12000, 15000 };
     static void MakeSureSent(string sid, int n, DateTime since, string toName, int attempt = 0)
     {
+        Hold(40);
         var t = new System.Windows.Forms.Timer { Interval = SendChecks[Math.Min(attempt, SendChecks.Length - 1)] };
         t.Tick += (s, e) =>
         {
@@ -996,6 +1057,9 @@ class Panel : Form
     public BarWindow bar;
     Rectangle openSpot;   // where the panel sits open in "stays open" mode (you can put it anywhere)
 
+    public int Dpi { get { return (int)Math.Round(S * 96); } }   // the scale it started with
+    // Saved positions carry the scale they were saved at, so they land in the same spot at another one.
+    float FromSaved(string dpi) { int d; return int.TryParse(dpi, out d) && d > 0 ? Dpi / (float)d : 1; }
     public int P(float v) { return (int)Math.Round(v * S); }
 
     protected override CreateParams CreateParams
@@ -1272,7 +1336,7 @@ class Panel : Form
     Rectangle PillRect()
     {
         var tb = TaskbarStrip(); var sz = PillSize;
-        if (pillX == int.MinValue) { try { pillX = int.Parse(File.ReadAllText(pillFile).Trim()); } catch { pillX = P(8); } }
+        if (pillX == int.MinValue) { try { var v = File.ReadAllText(pillFile).Trim().Split(','); pillX = (int)Math.Round(int.Parse(v[0]) * (v.Length > 1 ? FromSaved(v[1]) : 1)); } catch { pillX = P(8); } }
         int x = Math.Max(tb.Left, Math.Min(tb.Left + pillX, tb.Right - sz.Width));
         int h = Math.Min(sz.Height, tb.Height);
         return new Rectangle(x, tb.Top + (tb.Height - h) / 2, sz.Width, h);
@@ -1280,7 +1344,7 @@ class Panel : Form
     void SavePill(int left)
     {
         pillX = left - TaskbarStrip().Left;
-        try { File.WriteAllText(pillFile, pillX.ToString()); } catch { }
+        try { File.WriteAllText(pillFile, pillX + "," + Dpi); } catch { }
     }
     // The taskbar comes to the front when you click it, so put the bar back on top of it now and then
     // (not over a full-screen app).
@@ -1782,9 +1846,11 @@ class Panel : Form
             var parts = File.ReadAllText(placeFile).Split(',');
             if (parts[0] == "v2")
             {
-                int ax = int.Parse(parts[1]), ay = int.Parse(parts[2]);
+                float k = parts.Length > 7 ? FromSaved(parts[7]) : 1;
+                Func<string, int> num = v => (int)Math.Round(int.Parse(v) * k);
+                int ax = num(parts[1]), ay = num(parts[2]);
                 bool right = parts[3] == "R", bottom = parts[4] == "B";
-                if (parts.Length > 6) { expandedSize = new Size(Math.Max(MinW, int.Parse(parts[5])), Math.Max(MinH, int.Parse(parts[6]))); Size = expandedSize; }
+                if (parts.Length > 6) { expandedSize = new Size(Math.Max(MinW, num(parts[5])), Math.Max(MinH, num(parts[6]))); Size = expandedSize; }
                 Location = new Point(right ? ax - Width : ax, bottom ? ay - Height : ay);
             }
             else Location = new Point(int.Parse(parts[0]) - Width, int.Parse(parts[1]) - Height);
@@ -1799,7 +1865,7 @@ class Panel : Form
         {
             var wa = Screen.FromRectangle(Bounds).WorkingArea;
             bool right = Left + Width / 2 > wa.Left + wa.Width / 2, bottom = Top + Height / 2 > wa.Top + wa.Height / 2;
-            File.WriteAllText(placeFile, "v2," + (right ? Right : Left) + "," + (bottom ? Bottom : Top) + "," + (right ? "R" : "L") + "," + (bottom ? "B" : "T") + "," + expandedSize.Width + "," + expandedSize.Height);
+            File.WriteAllText(placeFile, "v2," + (right ? Right : Left) + "," + (bottom ? Bottom : Top) + "," + (right ? "R" : "L") + "," + (bottom ? "B" : "T") + "," + expandedSize.Width + "," + expandedSize.Height + "," + Dpi);
         }
         catch { }
     }
