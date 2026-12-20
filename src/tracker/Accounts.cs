@@ -67,6 +67,9 @@ public class AccountSettings
     public int handoffNotePercent = 95;
     // A chat left quiet for 55 minutes writes its hand-off note before Claude's hour of memory for it runs out.
     public bool noteBeforeForgotten = true;
+    // Accounts taken off the widget that would otherwise be found again on this PC (account 1, the normal
+    // Claude app, always has its data folder). Their cards, chats, shortcuts and hand-offs are left out.
+    public List<int> removedAccounts = new List<int>();
 }
 
 static class Accounts
@@ -92,6 +95,7 @@ static class Accounts
         try { if (File.Exists(SettingsFile)) s = new JavaScriptSerializer().Deserialize<AccountSettings>(File.ReadAllText(SettingsFile)); } catch { }
         s = s ?? new AccountSettings();
         if (s.accounts == null) s.accounts = new List<AccountInfo>();
+        if (s.removedAccounts == null) s.removedAccounts = new List<int>();
         return s;
     }
     public static void Save(AccountSettings s)
@@ -159,7 +163,8 @@ static class Accounts
         var nums = new HashSet<int>(list.Select(a => a.n));
         foreach (var p in Data.Profiles())
             if (nums.Add(p.N)) list.Add(new AccountInfo { n = p.N, color = Palette[(p.N - 1) % Palette.Length] });
-        if (nums.Add(1)) list.Add(new AccountInfo { n = 1, color = Palette[0] });
+        if (!s.removedAccounts.Contains(1) && nums.Add(1)) list.Add(new AccountInfo { n = 1, color = Palette[0] });
+        list.RemoveAll(a => s.removedAccounts.Contains(a.n));
         return list.OrderBy(a => Rank(s, a.n)).ToList();
     }
 
@@ -499,7 +504,17 @@ static class Accounts
         var s = Load();
         s.accounts.RemoveAll(x => x.n == a.n);
         s.accounts.Add(a);
+        s.removedAccounts.Remove(a.n);
         Save(s);
+        Data.ForgetProfiles();
+    }
+
+    // Puts account 1 (the normal Claude app) back on the widget after it was removed.
+    public static AccountInfo RestoreFirst()
+    {
+        var a = Load().accounts.FirstOrDefault(x => x.n == 1) ?? new AccountInfo { n = 1, color = Palette[0] };
+        Apply(a);
+        return a;
     }
 
     public static AccountInfo AddNew()
@@ -551,10 +566,12 @@ static class Accounts
     }
 
     // Remove account n's launcher and shortcuts; optionally its sign-in too.
+    // Account 1 is the normal Claude app: it is only taken off the widget (never closed or signed out),
+    // and remembered as removed so it isn't found again.
     public static void Remove(AccountInfo a, bool removeSignIn)
     {
-        if (a.n == 1) throw new Exception("Account 1 is the normal Claude app and can't be removed here.");
-        CloseClaudeFor(a.n);
+        if (a.n == 1) removeSignIn = false;
+        else CloseClaudeFor(a.n);
         foreach (var lnk in ShortcutsOf(a).ToList()) try { File.Delete(lnk); } catch { }
         var dir = AccountDir(a.n);
         if (Directory.Exists(dir))
@@ -566,8 +583,12 @@ static class Accounts
         if (removeSignIn)
             foreach (var f in Data.FoldersNamed("Claude-" + a.n)) try { Directory.Delete(f, true); } catch { }
         var s = Load();
-        s.accounts.RemoveAll(x => x.n == a.n);
+        if (a.n != 1) s.accounts.RemoveAll(x => x.n == a.n);   // account 1 keeps its name and icon for a comeback
+        if (s.accountOrder != null) s.accountOrder.Remove(a.n);
+        if (s.autoLaunchAccounts != null) s.autoLaunchAccounts.Remove(a.n);
+        if (a.n == 1 && !s.removedAccounts.Contains(1)) s.removedAccounts.Add(1);
         Save(s);
+        Data.ForgetProfiles();
         RefreshShellIcons();
     }
 
@@ -575,8 +596,10 @@ static class Accounts
     public static void Setup(int count, bool widget)
     {
         var existing = All();
+        var removed = Load().removedAccounts;
         for (int n = 1; n <= count; n++)
         {
+            if (removed.Contains(n)) continue;   // taken off the widget earlier: a reinstall doesn't bring it back
             var a = existing.FirstOrDefault(x => x.n == n) ?? new AccountInfo { n = n };
             Apply(a);
         }

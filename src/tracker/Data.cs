@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -287,12 +287,29 @@ static class Data
         public List<string> Folders = new List<string>();   // Root plus any private copy
     }
 
-    static List<Profile> profCache; static DateTime profAt;
+    static List<Profile> profCache, allProfCache; static DateTime profAt;
+    // The accounts on the widget (without ones you removed).
     public static List<Profile> Profiles()
     {
-        if (profCache != null && (DateTime.UtcNow - profAt).TotalSeconds < 10) return profCache;
-        profCache = LoadProfiles(); profAt = DateTime.UtcNow;
+        FillProfiles();
         return profCache;
+    }
+    // Every account found on this PC, removed ones too: used to tell whose a chat is, so a removed
+    // account's chats can be left out instead of showing up under an unnamed card.
+    public static List<Profile> AllProfiles()
+    {
+        FillProfiles();
+        return allProfCache;
+    }
+    public static void ForgetProfiles() { profCache = null; allProfCache = null; }
+    static void FillProfiles()
+    {
+        if (profCache != null && (DateTime.UtcNow - profAt).TotalSeconds < 10) return;
+        var all = LoadProfiles();
+        var removed = Accounts.Load().removedAccounts;
+        allProfCache = all;
+        profCache = all.Where(p => !removed.Contains(p.N)).ToList();
+        profAt = DateTime.UtcNow;
     }
     static List<Profile> LoadProfiles()
     {
@@ -811,12 +828,13 @@ static class Data
         var profs = Profiles();
         var marks = Marks.Load();
         var settings = Accounts.Load();
+        var removedNums = settings.removedAccounts;
         double ActiveWindow = Math.Max(5, settings.hideAfterMinutes) * 60.0;
         double scanFor = Math.Max(ScanWindow, ActiveWindow + 86400);
 
         // org -> profile. An org seen in a dedicated app belongs to that app.
         var owner = new Dictionary<string, Profile>();
-        foreach (var p in profs.OrderBy(p => p.N == 1).ThenBy(p => p.N))
+        foreach (var p in AllProfiles().OrderBy(p => p.N == 1).ThenBy(p => p.N))
             foreach (var folder in p.Folders)
                 foreach (var org in ProfileOrgs(folder))
                     if (!owner.ContainsKey(org)) owner[org] = p;
@@ -933,6 +951,8 @@ static class Data
             if (host != null && Str(rec, "_root") != null)
                 index[r.Sid] = new KeyValuePair<string, string>("claude://claude.ai/epitaxy/" + host, Str(rec, "_root"));
             var o = orgOf(r) ?? "unknown";
+            Profile ownerOf;
+            if (owner.TryGetValue(o, out ownerOf) && removedNums.Contains(ownerOf.N)) continue;   // an account you removed
             Dictionary<string, List<Dictionary<string, object>>> b;
             if (!buckets.TryGetValue(o, out b)) buckets[o] = b = newBucket();
             b[cat].Add(item);
@@ -960,6 +980,7 @@ static class Data
         var accounts = new List<Dictionary<string, object>>();
         var orgs = new HashSet<string>(owner.Keys.Concat(buckets.Keys).Concat(liveReadings.Keys));
         orgs.Remove("unknown");
+        orgs.RemoveWhere(org => owner.ContainsKey(org) && removedNums.Contains(owner[org].N));
         foreach (var org in orgs)
         {
             Profile p; owner.TryGetValue(org, out p);

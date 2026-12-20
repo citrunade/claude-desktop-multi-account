@@ -79,7 +79,7 @@ Windows may warn that the file came from the internet: choose **More info → Ru
 
 Use the **gear button** on the widget, or **Start menu → Claude Accounts → Manage Claude accounts**:
 
-- add, rename, recolour or remove accounts (removing closes the account first, and you choose whether to keep its sign-in)
+- add, rename, recolour or remove accounts (removing closes the account first, and you choose whether to keep its sign-in; removing account 1, the normal Claude app, only takes it off the widget, and **+ Add account** can bring it back)
 - the order accounts show in, and which ones open when Windows starts
 - how long a waiting conversation stays in the widget (30 minutes to 1 week; pinned ones always stay)
 - what happens when a conversation hits its limit, and when an account is too full to take it

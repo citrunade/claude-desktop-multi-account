@@ -61,6 +61,14 @@ static class ClaudeTray
             catch (Exception e) { File.WriteAllText(Path.Combine(Dir, "apply-error.txt"), e.ToString()); Environment.Exit(1); }
             return;
         }
+        if (args.Length > 1 && args[0] == "--remove")   // take one account off, keeping its sign-in (as the Remove button does)
+        {
+            int n; int.TryParse(args[1], out n);
+            var a = Accounts.All().FirstOrDefault(x => x.n == n);
+            try { if (a == null) throw new Exception("No account " + n); Accounts.Remove(a, false); }
+            catch (Exception e) { File.WriteAllText(Path.Combine(Dir, "apply-error.txt"), e.ToString()); Environment.Exit(1); }
+            return;
+        }
         if (args.Length > 0 && args[0] == "--unregister") { Accounts.UnregisterLimitsPlugin(); return; }
         if (args.Length > 1 && args[0] == "--test-send")   // for checking the Enter press: a small test window should receive it
         {

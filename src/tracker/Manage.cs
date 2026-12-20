@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -98,6 +98,14 @@ class ManageForm : Form
         addBtn.Click += (s, e) =>
         {
             AllowSetForegroundWindow(-1);
+            if (Accounts.Load().removedAccounts.Contains(1))
+            {
+                var r = DarkAsk.Show(this, "Add which account?",
+                    "Account 1, the normal Claude app, was removed from the widget. Bring it back, or add a new account?",
+                    "Bring back account 1", "Add a new account", "Cancel");
+                if (r == 0) { Run("Bringing back account 1…", () => Accounts.ShortcutName(Accounts.RestoreFirst()) + " is back on the widget."); return; }
+                if (r != 1) return;
+            }
             Run("Adding an account…", () =>
             {
                 var a = Accounts.AddNew();
@@ -395,7 +403,7 @@ class ManageForm : Form
             Text = "Open when Windows starts", ForeColor = Ui.Dim, AutoSize = true, Location = new Point(P(410), P(9)),
             Font = fSmall, Checked = (Accounts.Load().autoLaunchAccounts ?? new List<int>()).Contains(a.n)
         };
-        var remove = MakeButton("Remove", P(80)); remove.Location = new Point(P(412), P(34)); remove.Height = P(24); remove.Visible = a.n > 1;
+        var remove = MakeButton("Remove", P(80)); remove.Location = new Point(P(412), P(34)); remove.Height = P(24);
         remove.ForeColor = Ui.Bad;
         startup.CheckedChanged += (s, e) =>
         {
@@ -464,6 +472,15 @@ class ManageForm : Form
         picture.Click += (s, e) => { if (PickPicture(a)) apply(); };
         remove.Click += (s, e) =>
         {
+            if (a.n == 1)
+            {
+                var r1 = DarkAsk.Show(this, "Remove " + Accounts.ShortcutName(a) + "?",
+                    "It leaves the panel, hand-offs and its shortcuts here. The normal Claude app itself stays installed and signed in, and isn't closed. You can bring it back with + Add account.",
+                    "Remove", "Cancel");
+                if (r1 != 0) return;
+                Run("Removing…", () => { Accounts.Remove(a, false); return Accounts.ShortcutName(a) + " removed from the widget."; });
+                return;
+            }
             var r = DarkAsk.Show(this, "Remove " + Accounts.ShortcutName(a) + "?",
                 "If it's open, it closes first. Removing and signing out also deletes its saved sign-in and settings. Keeping the sign-in means adding it back later finds it still signed in.",
                 "Remove and sign out", "Remove, keep sign-in", "Cancel");
